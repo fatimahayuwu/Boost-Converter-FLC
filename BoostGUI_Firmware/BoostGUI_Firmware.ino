@@ -15,6 +15,9 @@
     c          Clear fault
     d          Print status
 
+  Load resistance is estimated automatically from Vout / |Iout|.
+  No R_LOAD value needs to be configured manually.
+
   CSV:
     DATA,ms,mode,vref,vout,vin,duty,iout,ledc_count,pwm_hz,fault
 */
@@ -49,8 +52,13 @@ static const int PIN_SCL = 22;
 // HARDWARE AND SENSOR
 // =====================================================
 
-static const float R_LOAD = 220.0f;
-static const float IOUT_MIN_RUN = 0.005f;
+// Resistansi beban dihitung otomatis dari Vout / |Iout|.
+// Tidak ada nilai resistor tetap yang didefinisikan.
+
+static const float IOUT_MIN_DETECT = 0.0003f;
+static const float LOAD_R_MIN = 100.0f;
+static const float LOAD_R_MAX = 20000.0f;
+
 static const float IOUT_LIMIT = 0.120f;
 static const float VOUT_OVP = 13.0f;
 
@@ -112,7 +120,6 @@ static const uint32_t NO_RISE_GRACE_MS = 700;
 // CONTROL VARIABLES
 // =====================================================
 
-// Nilai awal PI revisi
 float Kp = 0.004f;
 float Ki = 0.2f;
 float Kf = 0.02f;
@@ -123,6 +130,10 @@ float vref = 0.0f;
 float vin = 0.0f;
 float vout = 0.0f;
 float iout = NAN;
+
+// Estimasi resistansi beban aktual
+float loadResistance = NAN;
+uint32_t lastLoadEstimateStamp = 0;
 
 float duty = 0.0f;
 float integrator = 0.0f;
@@ -395,6 +406,34 @@ void readSensors() {
     (uint32_t)(millis() - a.stamp) <= INA_STALE_MS;
 
   iout = inaOK ? a.amps : NAN;
+
+  // Estimasi resistansi dari Vout / |Iout|
+  // Hanya diperbarui ketika ada sampel INA219 baru.
+  if (inaOK && a.stamp != lastLoadEstimateStamp) {
+    lastLoadEstimateStamp = a.stamp;
+
+    const float currentAbs = fabsf(iout);
+
+    if (isfinite(currentAbs) &&
+        currentAbs >= IOUT_MIN_DETECT &&
+        isfinite(vout) && vout > 0.0f) {
+
+      const float measuredR = vout / currentAbs;
+
+      if (isfinite(measuredR) &&
+          measuredR >= LOAD_R_MIN &&
+          measuredR <= LOAD_R_MAX) {
+
+        if (!isfinite(loadResistance)) {
+          loadResistance = measuredR;
+        } else {
+          // Filter estimasi resistansi agar tidak terlalu berisik.
+          loadResistance +=
+            0.20f * (measuredR - loadResistance);
+        }
+      }
+    }
+  }
 }
 
 // =====================================================
@@ -520,11 +559,26 @@ bool startChecks() {
     return false;
   }
 
-  if (iout < 0.010f ||
-      fabsf(iout - a.busV / R_LOAD) > 0.010f) {
-    Serial.println("# DENIED LOAD_CHECK");
+  // Deteksi beban berdasarkan hasil pengukuran aktual.
+  if (!inaOK ||
+      !isfinite(iout) ||
+      fabsf(iout) < IOUT_MIN_DETECT ||
+      !isfinite(loadResistance) ||
+      loadResistance < LOAD_R_MIN ||
+      loadResistance > LOAD_R_MAX) {
+
+    Serial.printf(
+      "# DENIED LOAD_CHECK Vout=%.3f Iout=%.4f Rload_est=%.1f Ohm\n",
+      vout, iout, loadResistance
+    );
+
     return false;
   }
+
+  Serial.printf(
+    "# LOAD_DETECTED Rload_est=%.1f Ohm\n",
+    loadResistance
+  );
 
   return true;
 }
@@ -669,7 +723,11 @@ void controlStep(uint32_t elapsed) {
     return;
   }
 
-  if (vout < 3.5f || iout < IOUT_MIN_RUN) {
+  if (vout < 3.5f ||
+      !inaOK ||
+      !isfinite(iout) ||
+      fabsf(iout) < IOUT_MIN_DETECT) {
+
     trip("LOAD_OR_SENSOR_LOST");
     return;
   }
@@ -740,7 +798,7 @@ void printStatus() {
     "Vin=%.3f Vout=%.3f Iout=%.4f "
     "INA_bus=%.3f INA=%s "
     "duty=%.2f%% PWM=%luHz "
-    "target=%.2f Kp=%.5f Ki=%.3f Kf=%.4f "
+    "target=%.2f Rload_est=%.1f Kp=%.5f Ki=%.3f Kf=%.4f "
     "OVP_N=%d OCP_N=%d "
     "VINraw=%.3f VINadc=%.3f "
     "VINmin=%.3f VINmax=%.3f VINout_ms=%lu\n",
@@ -755,6 +813,7 @@ void printStatus() {
     duty * 100,
     (unsigned long)pwmHz,
     target,
+    loadResistance,
     Kp,
     Ki,
     Kf,
