@@ -723,14 +723,13 @@ void controlStep(uint32_t elapsed) {
     return;
   }
 
-  if (vout < 3.5f ||
-      !inaOK ||
-      !isfinite(iout) ||
-      fabsf(iout) < IOUT_MIN_DETECT) {
+if (vout < 3.5f ||
+    !inaOK ||
+    !isfinite(iout)) {
 
-    trip("LOAD_OR_SENSOR_LOST");
-    return;
-  }
+  trip("LOAD_OR_SENSOR_LOST");
+  return;
+}
 
   InaData a = getINA();
 
