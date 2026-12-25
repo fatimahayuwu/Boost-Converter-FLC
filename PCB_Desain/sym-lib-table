@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "boost_fuzzy")(type "KiCad")(uri "${KIPRJMOD}/boost_fuzzy.kicad_sym")(options "")(descr "Simbol proyek"))
+)
